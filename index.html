@@ -13639,10 +13639,12 @@ const Roster = {
 
   /* ---------- MATNDAN (Telegram / Word'dan nusxa) ----------
      «1  PARDABOYEV BAXTIYOR RUSTAM O‘G‘LI  1999-11-01» kabi qatorlar:
-     raqam, ism, (sana), (darslar) — bo'sh joy yoki tab bilan ajratilgan */
+     raqam, ism, (sana), (darslar) — bo'sh joy yoki tab bilan ajratilgan.
+     Raqam ixtiyoriy (01.12.2026): «ABDUJALILOV DONIYOR ABDUJABBOROVICH 17-06-1991»
+     kabi raqamsiz qatorda sana ismga qo'shilib ketib, o'quvchi topilmay qolardi. */
   textToRows(text) {
     const DATE = '(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[./-]\\d{1,2}[./-]\\d{4})';
-    const re = new RegExp('^(\\d{1,3})[.)]?\\s+(.+?)(?:\\s+' + DATE + ')?(?:\\s+(\\d{1,3}))?$');
+    const re = new RegExp('^(?:(\\d{1,3})[.)]?\\s+)?(.+?)(?:\\s+' + DATE + ')?(?:\\s+(\\d{1,3}))?$');
     return String(text || '').replace(/\r/g, '').split('\n').map(line => {
       const t = line.replace(/\u00a0/g, ' ').trim().replace(/^[,;]+|[,;]+$/g, '').trim();
       if (!t) return [];
@@ -13651,7 +13653,7 @@ const Roster = {
         if (cells.length > 1) return cells;
       }
       const m = t.replace(/\s+/g, ' ').match(re);
-      if (m && /[A-Za-zЀ-ӿ]/.test(m[2])) return [m[1], m[2], m[3] || '', m[4] || ''];
+      if (m && /[A-Za-zЀ-ӿ]/.test(m[2])) return [m[1] || '', m[2], m[3] || '', m[4] || ''];
       return [t];
     });
   },
