@@ -323,7 +323,10 @@ async function handleResource(req,res,resource,id,owner){
   }
   if(resource==='groups'){
     if(method==='GET')return send(res,200,await listGroups(req,owner));
-    if(method==='POST'){const schoolId=String(b.schoolId||b.school_id||'').trim(),name=String(b.name||'').trim();if(!schoolId||!name)return send(res,400,{error:'Avtoshkola va guruh kerak'});const r=await pool.query(`INSERT INTO school_groups(owner_key,school_id,name,notes,active) VALUES($1,$2,$3,$4,true) RETURNING *`,[owner,schoolId,name,b.notes||null]);return send(res,201,r.rows[0]);}
+    /* Guruhning o'z bepul kirishlar soni (21.12.2026). Bo'sh = avtoshkolaniki. */
+    const gfvGiven = Object.prototype.hasOwnProperty.call(b,'freeVisits') || Object.prototype.hasOwnProperty.call(b,'free_visits');
+    const gfv = intOrNull(b.freeVisits!==undefined?b.freeVisits:b.free_visits);
+    if(method==='POST'){const schoolId=String(b.schoolId||b.school_id||'').trim(),name=String(b.name||'').trim();if(!schoolId||!name)return send(res,400,{error:'Avtoshkola va guruh kerak'});const r=await pool.query(`INSERT INTO school_groups(owner_key,school_id,name,notes,active,free_visits) VALUES($1,$2,$3,$4,true,$5) RETURNING *`,[owner,schoolId,name,b.notes||null,gfv]);return send(res,201,r.rows[0]);}
     if(!id)return send(res,400,{error:'ID kerak'}); if(method==='DELETE'){
       /* Ustun tekshiruvi tranzaksiyadan OLDIN — ichida DDL qulf kutib qotib qoladi */
       const ts = (await restoreReady()) ? ', deactivated_at=NOW()' : '';
@@ -343,9 +346,13 @@ async function handleResource(req,res,resource,id,owner){
         c.release();
         return send(res,500,{error:e.message||'O‘chirishda xatolik'});
       }
-    } const name=String(b.name||'').trim();const r=await ownerSafeQuery(
-      `UPDATE school_groups SET name=$1,notes=$2,owner_key=$4 WHERE id=$3 AND owner_key=$4 RETURNING *`,[name,b.notes||null,id,owner],
-      `UPDATE school_groups SET name=$1,notes=$2,owner_key=$4 WHERE id=$3 RETURNING *`,[name,b.notes||null,id,owner]);
+    } const name=String(b.name||'').trim();
+    /* Limit faqat yuborilgan bo'lsa o'zgaradi — eski tahrir oynalari uni o'chirib yubormasin */
+    const fvSet = gfvGiven ? ',free_visits=$5' : '';
+    const fvArg = gfvGiven ? [gfv] : [];
+    const r=await ownerSafeQuery(
+      `UPDATE school_groups SET name=$1,notes=$2,owner_key=$4${fvSet} WHERE id=$3 AND owner_key=$4 RETURNING *`,[name,b.notes||null,id,owner,...fvArg],
+      `UPDATE school_groups SET name=$1,notes=$2,owner_key=$4${fvSet} WHERE id=$3 RETURNING *`,[name,b.notes||null,id,owner,...fvArg]);
     return r.rows[0]?send(res,200,r.rows[0]):send(res,404,{error:'Guruh topilmadi'});
   }
   if(resource==='students'){

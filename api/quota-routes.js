@@ -22,6 +22,11 @@
    Limit o'quvchiga JAMI beriladi (oyiga emas): masalan 9 ta bepul
    kirish, 10-chisidan boshlab to'lov.
 
+   GURUH LIMITI (21.12.2026): guruhga alohida son qo'yish mumkin
+   (school_groups.free_visits) — masalan avtoshkolada 12 ta, lekin
+   14-guruhga 14 ta. Tartib: guruhniki → avtoshkolaniki → standart 9.
+   Guruhda bo'sh bo'lsa avvalgidek avtoshkolaniki ishlatiladi.
+
    Hisobga o'quvchining JAMI dars soni kiradi: Word/Excel ro'yxatidan
    import qilingan eski darslar ham, shu tizimda yozilganlari ham.
    Shuning uchun ekrandagi «6 dars» yorlig'i bilan limit qatori bir
@@ -83,7 +88,10 @@ export function ensureQuotaSchema() {
     await q(`ALTER TABLE sessions ADD COLUMN IF NOT EXISTS over_lessons INTEGER`);
     await q(`CREATE INDEX IF NOT EXISTS idx_sessions_student_quota
              ON sessions(user_id, student_id) WHERE student_id IS NOT NULL`);
-  }).catch(e => { schemaPromise = null; throw e; });
+  }).then(() => runOnce('quota-group-limit-v1', async () => {
+    /* Guruhning o'z limiti. NULL = avtoshkolaniki ishlatiladi. */
+    await pool.query(`ALTER TABLE school_groups ADD COLUMN IF NOT EXISTS free_visits INTEGER`);
+  })).catch(e => { schemaPromise = null; throw e; });
   return schemaPromise;
 }
 
@@ -125,20 +133,26 @@ export async function usedVisits(db, owner, studentId) {
   return Math.max(a, b);
 }
 
-/* Shu o'quvchi avtoshkolasining limiti */
+/* Shu o'quvchining limiti: guruhniki → avtoshkolaniki → standart */
 export async function freeLimitFor(db, owner, studentId) {
   const r = await db.query(
-    `SELECT ds.id, ds.name, ds.free_visits
+    `SELECT ds.id, ds.name, ds.free_visits, g.name AS group_name, g.free_visits AS group_free_visits
        FROM students st
        JOIN driving_schools ds ON ds.id = st.school_id
+       LEFT JOIN school_groups g ON g.id = st.group_id
       WHERE st.id::text = $1
       LIMIT 1`, [String(studentId)]);
   const row = r.rows[0] || {};
-  const lim = intOrNull(row.free_visits);
+  const gLim = intOrNull(row.group_free_visits);
+  const sLim = intOrNull(row.free_visits);
+  const lim = gLim !== null ? gLim : sLim;
   return {
     schoolId: row.id || null,
     schoolName: row.name || '',
+    groupName: row.group_name || '',
     limit: lim === null ? DEFAULT_FREE_VISITS : lim,
+    /* qayerdan olindi: 'group' | 'school' | 'default' */
+    source: gLim !== null ? 'group' : (sLim !== null ? 'school' : 'default'),
     explicit: lim !== null
   };
 }
@@ -155,6 +169,8 @@ export async function quotaState(db, owner, studentId) {
     studentId: String(studentId),
     schoolId: lim.schoolId,
     schoolName: lim.schoolName,
+    groupName: lim.groupName,
+    source: lim.source,
     used: used,
     limit: lim.limit,
     left: left,
@@ -214,7 +230,7 @@ async function overList(req, res, owner) {
            ds.name AS school_name,
            g.name  AS group_name,
            COALESCE(s.instructor_name, '') AS instructor_name,
-           COALESCE(ds.free_visits, $4)::int AS free_limit
+           COALESCE(g.free_visits, ds.free_visits, $4)::int AS free_limit
       FROM sessions s
       LEFT JOIN students st        ON st.id::text = s.student_id::text
       LEFT JOIN driving_schools ds ON ds.id::text = s.school_id::text

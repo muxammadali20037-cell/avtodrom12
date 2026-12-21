@@ -521,6 +521,7 @@ table.tbl td b { font-weight: 700; }
 .badge-blue { background: var(--blue-surface); color: var(--blue); }
 .badge-amber { background: var(--amber-surface); color: var(--amber); }
 .badge-grey { background: #f1f5f9; color: var(--muted); }
+.badge-purple { background: #f3e8ff; color: #6b21a8; }
 
 /* ===== 18. QIDIRUV & FILTR ===== */
 .search-bar { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
@@ -4953,7 +4954,7 @@ const Kassa = {
     const next = num(q.used) + n;
     const over = Math.max(0, next - num(q.limit));
     el.innerHTML = 'Hozirgacha <b>' + num(q.used) + '</b> dars · Bu safar <b>' + next + '-kelishi</b>'
-      + ' · Bepul limit ' + num(q.limit)
+      + ' · Bepul limit ' + num(q.limit) + (q.source === 'group' ? ' (guruh)' : '')
       + (over > 0
         ? '<div style="color:#a52b2b;font-weight:700;margin-top:4px">Bepul limit tugagan — ' + Math.min(n, over)
           + ' ta dars limitdan oshadi, to\'lov kerak.</div>'
@@ -5861,7 +5862,8 @@ const Add = {
     return '<div class="quota-box ' + cls + '">'
       + '<div class="quota-line"><b>' + num(q.limit) + '</b> tadan <b>' + num(q.used) + '</b> ta ishlatilgan'
       + ' — <b>' + left + '</b> ta bepul qoldi'
-      + (q.explicit ? '' : ' <span class="text-muted">(standart limit)</span>') + '</div>'
+      + (q.source === 'group' ? ' <span class="text-muted">(' + esc(q.groupName || '') + '-guruh limiti)</span>'
+        : q.explicit ? '' : ' <span class="text-muted">(standart limit)</span>') + '</div>'
       + '</div>';
   },
 
@@ -14221,6 +14223,7 @@ const Admin = {
         + '<b class="grp-name">' + esc(g.name) + '</b>'
         + Access.groupBadge(g.id)
         + '<span class="badge badge-green">' + gCount + " o'quvchi</span>"
+        + this.groupLimitBadge(g, sid)
         + '<span class="grp-act">'
         + '<button class="btn btn-light btn-sm" type="button" data-act="groupModal" data-id="' + esc(g.id) + '" data-school="' + esc(sid) + '" data-stop="1" title="Tahrirlash"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>'
         + '<button class="btn btn-danger btn-sm" type="button" data-act="groupDelete" data-id="' + esc(g.id) + '" data-school="' + esc(sid) + '" data-stop="1" title="O\'chirish"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>'
@@ -14342,7 +14345,8 @@ const Admin = {
       + '<input id="schFree" type="number" min="0" max="500" placeholder="masalan 9" value="'
       + esc(s && s.free_visits !== null && s.free_visits !== undefined ? s.free_visits : '') + '">'
       + '<div class="field-help">Har bir o\'quvchiga jami necha marta bepul kirish. '
-      + 'Bo\'sh qoldirilsa standart 9 ishlatiladi. Limit tugagach kassada ogohlantirish chiqadi.</div></div>'
+      + 'Bo\'sh qoldirilsa standart 9 ishlatiladi. Limit tugagach kassada ogohlantirish chiqadi. '
+      + 'Biror guruhga boshqa son kerak bo\'lsa — o\'sha guruhni tahrirlab, guruhning o\'zida yozing.</div></div>'
       + '<div class="actions-row"><button class="btn btn-green" type="submit" id="schBtn"><span class="spinner"></span><i class="fa-solid fa-check btn-icon" aria-hidden="true"></i><span class="btn-text">Saqlash</span></button>'
       + '<button class="btn btn-ghost" type="button" data-act="closeModal">Bekor qilish</button></div>'
       + '<div id="schErr" class="text-error" role="alert"></div></form>');
@@ -14434,18 +14438,46 @@ const Admin = {
       + '<button class="modal-close" type="button" data-act="closeModal" aria-label="Yopish"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>'
       + '<form data-act="groupSave" data-id="' + esc(id || '') + '" data-school="' + esc(schoolId || '') + '">'
       + '<div class="fg"><label class="field-label" for="grpName">Guruh nomi</label><input id="grpName" required value="' + esc(g && g.name) + '" placeholder="40"></div>'
+      + this.groupLimitFieldHTML(g, schoolId)
       + Access.groupFieldsHTML(id)
       + '<div class="actions-row"><button class="btn btn-green" type="submit" id="grpBtn"><span class="spinner"></span><i class="fa-solid fa-check btn-icon" aria-hidden="true"></i><span class="btn-text">Saqlash</span></button>'
       + '<button class="btn btn-ghost" type="button" data-act="closeModal">Bekor qilish</button></div>'
       + '<div id="grpErr" class="text-error" role="alert"></div></form>');
   },
+  /* GURUH LIMITI (21.12.2026): «14-guruhga 14 ta, qolganlariga avtoshkoladagi 12 ta».
+     Bo'sh qoldirilsa — avtoshkolaniki ishlatiladi. */
+  schoolLimit(schoolId) {
+    const sc = (STATE.schools || []).find(x => String(x.id) === String(schoolId));
+    return sc && sc.free_visits !== null && sc.free_visits !== undefined && sc.free_visits !== '' ? num(sc.free_visits) : 9;
+  },
+  groupLimitOf(g) {
+    return g && g.free_visits !== null && g.free_visits !== undefined && g.free_visits !== '' ? num(g.free_visits) : null;
+  },
+  groupLimitFieldHTML(g, schoolId) {
+    const own = this.groupLimitOf(g);
+    const sch = this.schoolLimit(schoolId);
+    return '<div class="fg"><label class="field-label" for="grpFree">Bepul kirishlar — shu guruh uchun</label>'
+      + '<div style="display:flex;gap:8px;align-items:center">'
+      + '<input id="grpFree" type="number" min="0" max="500" inputmode="numeric" style="max-width:140px" placeholder="' + sch + '" value="' + (own === null ? '' : own) + '">'
+      + '<span class="text-muted" style="font-size:13px">marta</span></div>'
+      + '<div class="field-help">Bu guruhdagi har bir o\'quvchi jami necha marta bepul kira oladi. '
+      + 'Bo\'sh qoldirilsa avtoshkoladagi son ishlatiladi: <b>' + sch + ' ta</b>.</div></div>';
+  },
+  groupLimitBadge(g, schoolId) {
+    const own = this.groupLimitOf(g);
+    if (own !== null) return '<span class="badge badge-purple" title="Shu guruh uchun alohida limit">' + own + ' ta kirish</span>';
+    return '<span class="badge badge-grey" title="Avtoshkoladagi limit">' + this.schoolLimit(schoolId) + ' ta · avtoshkola</span>';
+  },
   async groupSave(id, schoolId) {
     setError('grpErr', '');
     const name = $('grpName').value.trim();
     if (!name) { setError('grpErr', 'Guruh nomini kiriting.'); return; }
+    const fvRaw = $('grpFree') ? $('grpFree').value.trim() : '';
+    if (fvRaw !== '' && !(num(fvRaw) >= 0 && num(fvRaw) <= 500)) { setError('grpErr', 'Bepul kirishlar soni 0 dan 500 gacha bo\'lsin.'); return; }
+    const freeVisits = fvRaw === '' ? null : Math.floor(num(fvRaw));
     const from = ($('grpFrom') && $('grpFrom').value) || null, until = ($('grpUntil') && $('grpUntil').value) || null;
     if (from && until && from > until) { setError('grpErr', 'Kirish boshlanishi tugash sanasidan keyin bo\'lmasin.'); return; }
-    const payload = { name: name, school_id: schoolId || null, schoolId: schoolId || null };
+    const payload = { name: name, school_id: schoolId || null, schoolId: schoolId || null, freeVisits: freeVisits };
     await withBusy('group:' + (id || 'new'), $('grpBtn'), async () => {
       try {
         const base = CONFIG.ADMIN_GROUPS_PATH;
