@@ -540,10 +540,15 @@ export async function handleCompatRequest(req, res) {
         await c.query('BEGIN');
 
         const sr = await c.query(
-          `SELECT id, school_id, group_id, full_name FROM students
+          `SELECT id, school_id, group_id, full_name,
+                  COALESCE(to_jsonb(students)->>'paid_lesson', 'false') = 'true' AS paid_lesson
+             FROM students
             WHERE id=$1 AND owner_key=$2 AND active=true`, [studentId, user]);
         const st = sr.rows[0];
         if (!st) throw new Error('O‘quvchi topilmadi');
+        /* PULLIK o'quvchi tekin davomat bilan yozilmaydi — u har kelishida
+           to'laydi: «QR chek» bo'limida to'lov bilan chek chiqariladi */
+        if (st.paid_lesson) throw new Error('Bu o‘quvchi PULLIK — «QR chek» bo‘limida to‘lov bilan chek chiqaring');
 
         const set = await c.query(
           `SELECT hourly_rate, minimum_payment, calculation_mode FROM user_settings WHERE user_id=$1`, [user]);

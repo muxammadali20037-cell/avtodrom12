@@ -5,6 +5,8 @@ import { pool } from '../backend/src/db.js';
 import { runOnce } from '../backend/src/schema-once.js';
 import { ensureQuotaSchema, quotaForInsert } from './quota-routes.js';
 import { logChange } from './audit-routes.js';
+import { postOf } from '../backend/src/post.js';
+import { ddl } from '../backend/src/schema-once.js';
 
 /* =========================================================================
    QR CHEK — avtoshkola o'quvchisi uchun (CHEK SHU YERDA CHIQADI)
@@ -147,11 +149,26 @@ function ensureSchema() {
        to'xtatmaymiz (huquq yetmasa ham boshqa yo'llar ishlayversin). */
     try { await pool.query(`ALTER TABLE sessions ALTER COLUMN vehicle_id DROP NOT NULL`); }
     catch (e) { console.error('RECEIPT SCHEMA (vehicle_id):', e.message); }
-  }).catch(e => { schemaPromise = null; throw e; });
+  }).then(() => runOnce('receipt-paid-v1', async () => {
+    /* PULLIK AVTOSHKOLA O'QUVCHISI (23.12.2026): avtoshkola o'quvchisi, lekin
+       har kelishida (1 soat, kuniga 1 marta) 100 000 to'laydi; chekni urgan
+       instruktorga 30 000 hisoblanadi (faqat hisobotda). */
+    await ddl(`ALTER TABLE students ADD COLUMN IF NOT EXISTS paid_lesson BOOLEAN NOT NULL DEFAULT FALSE`);
+    await pool.query(`ALTER TABLE receipts ADD COLUMN IF NOT EXISTS paid BOOLEAN NOT NULL DEFAULT FALSE`);
+    await pool.query(`ALTER TABLE receipts ADD COLUMN IF NOT EXISTS click_amount NUMERIC(12,2) NOT NULL DEFAULT 0`);
+    await pool.query(`ALTER TABLE receipts ADD COLUMN IF NOT EXISTS instructor_share NUMERIC(12,2) NOT NULL DEFAULT 0`);
+    await pool.query(`ALTER TABLE receipts ADD COLUMN IF NOT EXISTS post SMALLINT`);
+    await pool.query(`ALTER TABLE receipt_config ADD COLUMN IF NOT EXISTS paid_price INTEGER NOT NULL DEFAULT 100000`);
+    await pool.query(`ALTER TABLE receipt_config ADD COLUMN IF NOT EXISTS paid_share INTEGER NOT NULL DEFAULT 30000`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_receipts_paid ON receipts(user_id, issued_at DESC) WHERE paid`);
+  })).catch(e => { schemaPromise = null; throw e; });
   return schemaPromise;
 }
 
 /* ---------------- Yordamchilar ---------------- */
+const PAID_PRICE = 100000, PAID_SHARE = 30000;
+const PAY_METHODS = { cash: 'Naqd', terminal: 'Terminal', click: 'Klik' };
+const tkDay = () => new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10);
 
 function normalizePlate(v) { return String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
 
@@ -258,8 +275,12 @@ function normCode(v) {
    Bazada bir nechta avtoshkola bor. Chek FAQAT bittasiga beriladi va uni
    operator o'zi belgilaydi. Shu sabab tanlov sozlamada saqlanadi. */
 async function getConfig(user) {
-  const r = await pool.query(`SELECT school_id, default_minutes FROM receipt_config WHERE user_id=$1`, [user]);
-  return r.rows[0] || { school_id: null, default_minutes: 60 };
+  const r = await pool.query(`SELECT * FROM receipt_config WHERE user_id=$1`, [user]);
+  const c = r.rows[0] || { school_id: null, default_minutes: 60 };
+  return Object.assign({}, c, {
+    paid_price: c.paid_price === undefined || c.paid_price === null ? PAID_PRICE : Number(c.paid_price),
+    paid_share: c.paid_share === undefined || c.paid_share === null ? PAID_SHARE : Number(c.paid_share)
+  });
 }
 
 async function readConfig(req, res, user) {
@@ -269,11 +290,26 @@ async function readConfig(req, res, user) {
     const s = await pool.query(`SELECT id, name FROM driving_schools WHERE id=$1 AND owner_key=$2`, [cfg.school_id, user]);
     school = s.rows[0] || null;
   }
-  return send(res, 200, { school_id: cfg.school_id, school, default_minutes: Number(cfg.default_minutes || 60) });
+  return send(res, 200, { school_id: cfg.school_id, school, default_minutes: Number(cfg.default_minutes || 60),
+    paid_price: cfg.paid_price, paid_share: cfg.paid_share });
 }
 
 async function writeConfig(req, res, user) {
   const b = await readBody(req);
+  /* Faqat pullik narx/ulush o'zgartirilyapti — avtoshkola tanloviga tegilmaydi */
+  if (b.school_id === undefined && b.schoolId === undefined && (b.paid_price !== undefined || b.paid_share !== undefined)) {
+    const cur = await getConfig(user);
+    const price = b.paid_price !== undefined ? Math.round(num(b.paid_price)) : cur.paid_price;
+    const share = b.paid_share !== undefined ? Math.round(num(b.paid_share)) : cur.paid_share;
+    if (!(price > 0 && price <= 10000000)) return send(res, 400, { error: 'Narx noto‘g‘ri' });
+    if (!(share >= 0 && share <= price)) return send(res, 400, { error: 'Instruktor ulushi narxdan oshmasin' });
+    await pool.query(`
+      INSERT INTO receipt_config(user_id, school_id, default_minutes, paid_price, paid_share, updated_at)
+      VALUES($1,NULL,60,$2,$3,NOW())
+      ON CONFLICT (user_id) DO UPDATE SET paid_price=EXCLUDED.paid_price, paid_share=EXCLUDED.paid_share, updated_at=NOW()`,
+      [user, price, share]);
+    return await readConfig(req, res, user);
+  }
   const schoolId = text(b.school_id || b.schoolId) || null;
   const minutes = Math.min(600, Math.max(15, Math.round(num(b.default_minutes || b.defaultMinutes) || 60)));
   if (schoolId) {
@@ -299,7 +335,7 @@ async function writeConfig(req, res, user) {
    Darslar soni: 30 daqiqa va 1 soat = 1 dars, 1,5 va 2 soat = 2 dars
    (ilovadagi «1 soat = 1 dars» qoidasi, trigger ham shunday sanaydi).
    `c` — tranzaksiya klienti: chek yozilmasa davomat ham yozilmaydi. */
-async function writeAttendance(c, user, st, minutes) {
+async function writeAttendance(c, user, st, minutes, pay) {
   const lessons = Math.max(1, Math.round(minutes / 60));
   const seconds = Math.max(60, Math.round(minutes * 60));
 
@@ -351,10 +387,15 @@ async function writeAttendance(c, user, st, minutes) {
     ['minimum_payment', cfg.minimum_payment],
     ['calculation_mode', cfg.calculation_mode],
     ['manual_price', true],
-    ['amount', 0],
-    ['cash_amount', 0],
-    ['terminal_amount', 0],
-    ['payment_method', 'cash'],
+    /* Pullik o'quvchi: to'lov shu davomat qatoriga yoziladi — kunlik hisobot,
+       postlar va Excel uni boshqa pul kabi ko'radi (money-sql.js) */
+    ['amount', pay ? pay.amount : 0],
+    ['cash_amount', pay ? pay.cash : 0],
+    ['terminal_amount', pay ? pay.terminal : 0],
+    ['click_amount', pay ? pay.click : 0],
+    ['payment_method', pay ? pay.method : 'cash'],
+    ['pay_post', pay ? pay.post : null],
+    ['post', pay ? pay.post : null],
     ['status', 'completed'],
     ['school_id', st.school_id],
     ['group_id', st.group_id],
@@ -365,8 +406,9 @@ async function writeAttendance(c, user, st, minutes) {
     ['target_duration', seconds],
     ['lessons_counted', lessons],
     ['visit_index', quota ? quota.visitIndex : null],
-    ['over_lessons', quota ? quota.overLessons : null],
-  ].filter(([k]) => cols.has(k));
+    /* Pullik dars bepul limitdan oshgan deb sanalmaydi — puli to'langan */
+    ['over_lessons', pay ? 0 : (quota ? quota.overLessons : null)],
+  ].filter(([k, v]) => cols.has(k) && !(['pay_post', 'post'].includes(k) && v === null));
 
   const r = await c.query(
     `INSERT INTO sessions(${cand.map(([k]) => k).join(', ')})
@@ -394,6 +436,7 @@ async function writeAttendance(c, user, st, minutes) {
       try { await c.query('ROLLBACK TO SAVEPOINT sp_aafter'); } catch {}
     }
   }
+  if (pay && quota) quota = Object.assign({}, quota, { overLessons: 0, warn: false });
   return { id, lessons, total, quota };
 }
 
@@ -413,11 +456,11 @@ async function issueReceipt(req, res, user) {
   const studentId = text(b.student_id || b.studentId) || null;
   if (!studentId) return send(res, 400, { error: 'O‘quvchini tanlang' });
 
-  const minutes = Math.min(600, Math.max(15, Math.round(
+  let minutes = Math.min(600, Math.max(15, Math.round(
     num(b.planned_minutes || b.plannedMinutes) || Number(cfg.default_minutes || 60))));
 
   const sr = await pool.query(
-    `SELECT st.id, st.full_name, st.school_id, st.group_id
+    `SELECT st.id, st.full_name, st.school_id, st.group_id, COALESCE(st.paid_lesson, FALSE) AS paid_lesson
        FROM students st WHERE st.id=$1 AND st.owner_key=$2 AND st.active IS NOT FALSE`,
     [studentId, user]);
   const st = sr.rows[0];
@@ -428,6 +471,27 @@ async function issueReceipt(req, res, user) {
   /* Avtodromga kirish muddati tugagan bo'lsa — chek chiqmaydi */
   const access = await accessCheck(user, st.id);
   if (!access.ok) return send(res, 403, { error: access.error, access });
+
+  /* PULLIK o'quvchi: faqat 1 soat, kuniga 1 marta, to'lov turi majburiy */
+  let pay = null;
+  if (st.paid_lesson) {
+    minutes = 60;
+    const method = text(b.payment_method || b.paymentMethod).toLowerCase();
+    if (!PAY_METHODS[method]) return send(res, 400, { error: 'To‘lov turini tanlang: naqd, terminal yoki Klik', paid: true });
+    const today = await pool.query(
+      `SELECT code FROM receipts WHERE user_id=$1 AND student_id=$2 AND paid AND status<>'cancelled'
+          AND issued_at >= ($3::date AT TIME ZONE 'Asia/Tashkent') LIMIT 1`, [user, studentId, tkDay()]);
+    if (today.rows[0]) return send(res, 409, { error: `Bugun bu o‘quvchiga pullik chek chiqarilgan (${today.rows[0].code}). Kuniga 1 soat.`, paid: true });
+    const amount = Number(cfg.paid_price) || PAID_PRICE;
+    pay = {
+      amount, method,
+      cash: method === 'cash' ? amount : 0,
+      terminal: method === 'terminal' ? amount : 0,
+      click: method === 'click' ? amount : 0,
+      share: Math.min(amount, Math.max(0, Number(cfg.paid_share))),
+      post: postOf(req) || 1
+    };
+  }
 
   /* Ochiq chek ikkilanmasin: bitta o'quvchida bir vaqtda bitta chek */
   const dup = await pool.query(
@@ -445,14 +509,17 @@ async function issueReceipt(req, res, user) {
   const c = await pool.connect();
   try {
     await c.query('BEGIN');
-    att = await writeAttendance(c, user, st, minutes);
+    att = await writeAttendance(c, user, st, minutes, pay);
     const r = await c.query(`
       INSERT INTO receipts(user_id, code, customer_type, school_id, group_id, student_id,
                            customer_name, planned_minutes, amount, payment_method,
-                           cash_amount, terminal_amount, note, attendance_id)
-      VALUES($1,$2,'school',$3,$4,$5,$6,$7,0,'none',0,0,$8,$9)
+                           cash_amount, terminal_amount, note, attendance_id,
+                           paid, click_amount, instructor_share, post)
+      VALUES($1,$2,'school',$3,$4,$5,$6,$7,$10,$11,$12,$13,$8,$9,$14,$15,$16,$17)
       RETURNING *`,
-      [user, code, st.school_id, st.group_id, st.id, st.full_name, minutes, text(b.note) || null, att.id]);
+      [user, code, st.school_id, st.group_id, st.id, st.full_name, minutes, text(b.note) || null, att.id,
+       pay ? pay.amount : 0, pay ? pay.method : 'none', pay ? pay.cash : 0, pay ? pay.terminal : 0,
+       !!pay, pay ? pay.click : 0, pay ? pay.share : 0, pay ? pay.post : null]);
     await c.query('COMMIT');
     receipt = r.rows[0];
   } catch (e) {
@@ -479,6 +546,8 @@ async function issueReceipt(req, res, user) {
       free_limit: q ? q.limit : null,
       left_after: q ? q.leftAfter : null,
       over_lessons: q ? q.overLessons : 0,
+      amount: pay ? pay.amount : 0,
+      method_text: pay ? PAY_METHODS[pay.method] : null,
     },
     attendance: { id: att.id, lessons: att.lessons, total: att.total, quota: q }
   });
@@ -515,8 +584,10 @@ async function listReceipts(req, res, user, search) {
      ORDER BY r.issued_at DESC
      LIMIT 300`, params);
 
-  const rows = r.rows.map(x => ({ ...x, amount: Number(x.amount || 0) }));
-  /* Cheklar tekin — summa emas, SONI muhim */
+  const rows = r.rows.map(x => ({ ...x, amount: Number(x.amount || 0), instructor_share: Number(x.instructor_share || 0),
+    method_text: x.paid ? (PAY_METHODS[x.payment_method] || '') : null }));
+  /* Avtoshkola cheklari tekin — SONI muhim; pulliklari alohida summa bilan */
+  const paidRows = rows.filter(x => x.paid && x.status !== 'cancelled');
   return send(res, 200, {
     receipts: rows,
     summary: {
@@ -524,6 +595,72 @@ async function listReceipts(req, res, user, search) {
       open: rows.filter(x => x.status === 'issued').length,
       scanned: rows.filter(x => x.status === 'scanned').length,
       cancelled: rows.filter(x => x.status === 'cancelled').length,
+      paid: paidRows.length,
+      paid_sum: paidRows.reduce((a, x) => a + x.amount, 0),
+    }
+  });
+}
+
+/* ---------------- PULLIK O'QUVCHILARNI BELGILASH ----------------
+   POST /api/receipts/paid-students {ids:[...], paid:true|false} */
+async function setPaidStudents(req, res, user) {
+  const b = await readBody(req);
+  const ids = (Array.isArray(b.ids) ? b.ids : []).map(text).filter(x => /^[0-9a-f-]{36}$/i.test(x)).slice(0, 500);
+  if (!ids.length) return send(res, 400, { error: 'O‘quvchilar tanlanmagan' });
+  const on = b.paid !== false;
+  const r = await pool.query(
+    `UPDATE students SET paid_lesson=$3 WHERE owner_key=$1 AND id = ANY($2::uuid[]) AND COALESCE(paid_lesson,FALSE) <> $3
+      RETURNING id, full_name`, [user, ids, on]);
+  if (r.rowCount) {
+    try {
+      await logChange(null, user, { entity: 'student', action: on ? 'paid_on' : 'paid_off', entityId: null,
+        entityName: r.rowCount + ' ta o‘quvchi',
+        reason: (on ? 'Pullik qilindi: ' : 'Pullik belgisi olindi: ') + r.rows.slice(0, 20).map(x => x.full_name).join(', ') });
+    } catch (e) { /* jurnal yozilmasa ham belgilash bajarildi */ }
+  }
+  return send(res, 200, { ok: true, changed: r.rowCount, paid: on });
+}
+
+/* ---------------- INSTRUKTORLARGA: PULLIK O'QUVCHILAR ----------------
+   GET /api/receipts/paid-report?from=YYYY-MM-DD&to=YYYY-MM-DD
+   Chekni URGAN instruktorga har bir chek uchun ulush (chek chiqarilgan
+   paytdagi summa, odatda 30 000). Urilmagan cheklar alohida. */
+async function paidReport(req, res, user, search) {
+  let from = text(search.get('from')), to = text(search.get('to'));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) from = tkDay();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(to)) to = from;
+  if (to < from) { const t = from; from = to; to = t; }
+  const r = await pool.query(`
+    SELECT r.id, r.code, r.status, r.issued_at, r.scanned_at, r.amount, r.instructor_share, r.payment_method,
+           COALESCE(NULLIF(TRIM(r.scanned_by_name), ''), '') AS instructor,
+           COALESCE(st.full_name, r.customer_name) AS student_name, g.name AS group_name, ds.name AS school_name
+      FROM receipts r
+      LEFT JOIN students st ON st.id = r.student_id
+      LEFT JOIN school_groups g ON g.id = r.group_id
+      LEFT JOIN driving_schools ds ON ds.id = r.school_id
+     WHERE r.user_id = $1 AND r.paid AND r.status <> 'cancelled'
+       AND r.issued_at >= ($2::date AT TIME ZONE 'Asia/Tashkent')
+       AND r.issued_at <  (($3::date + 1) AT TIME ZONE 'Asia/Tashkent')
+     ORDER BY r.issued_at DESC`, [user, from, to]);
+  const rows = r.rows.map(x => ({ ...x, amount: Number(x.amount || 0), instructor_share: Number(x.instructor_share || 0),
+    method_text: PAY_METHODS[x.payment_method] || '' }));
+  const by = new Map();
+  for (const x of rows.filter(x => x.status === 'scanned' && x.instructor)) {
+    const k = x.instructor.toLowerCase();
+    const a = by.get(k) || { instructor: x.instructor, receipts: 0, amount: 0, share: 0 };
+    a.receipts++; a.amount += x.amount; a.share += x.instructor_share;
+    by.set(k, a);
+  }
+  const instructors = Array.from(by.values()).sort((a, b) => b.share - a.share || a.instructor.localeCompare(b.instructor));
+  const open = rows.filter(x => x.status !== 'scanned' || !x.instructor);
+  return send(res, 200, {
+    from, to, instructors, rows,
+    summary: {
+      receipts: rows.length,
+      amount: rows.reduce((a, x) => a + x.amount, 0),
+      scanned: rows.length - open.length,
+      share: instructors.reduce((a, x) => a + x.share, 0),
+      not_scanned: open.length
     }
   });
 }
@@ -626,6 +763,8 @@ async function verifyReceipt(req, res, search) {
       scanned_at: rec.scanned_at,
       scanned_by_name: rec.scanned_by_name || null,
       free: true,
+      /* Pullik avtoshkola o'quvchisi: kassada to'lagan (instruktorga ulush hisobotda) */
+      paid: !!rec.paid,
     }
   });
 }
@@ -1098,6 +1237,8 @@ export async function handleReceiptRequest(req, res) {
     path === '/api/receipts/redeem' ||
     path === '/api/receipts/complete' ||
     path === '/api/receipts/release' ||
+    path === '/api/receipts/paid-students' ||
+    path === '/api/receipts/paid-report' ||
     /^\/api\/receipts\/[^/]+\/cancel$/.test(path);
   if (!isOurs) return false;
 
@@ -1126,6 +1267,8 @@ export async function handleReceiptRequest(req, res) {
     if (path === '/api/receipts' && method === 'POST') return await issueReceipt(req, res, user);
     if (path === '/api/receipts' && method === 'GET')  return await listReceipts(req, res, user, url.searchParams);
     if (path === '/api/receipts/live' && method === 'GET') return await liveReceipts(req, res, user);
+    if (path === '/api/receipts/paid-students' && method === 'POST') return await setPaidStudents(req, res, user);
+    if (path === '/api/receipts/paid-report' && method === 'GET') return await paidReport(req, res, user, url.searchParams);
 
     const cancel = path.match(/^\/api\/receipts\/([^/]+)\/cancel$/);
     if (cancel && method === 'POST') return await cancelReceipt(req, res, user, cancel[1]);

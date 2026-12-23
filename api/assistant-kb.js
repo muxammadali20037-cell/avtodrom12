@@ -851,6 +851,29 @@ export const KB = [
     related: ["hisobot", "kunlik-excel", "excel-bolimi"]
   },
   {
+    id: "pullik-oquvchi",
+    title: "Pullik avtoshkola o'quvchisi (har kelishida to'laydi)",
+    keys: ["pullik", "pullik o'quvchi", "pullik oquvchi", "100 ming", "100000", "platniy o'quvchi", "to'lab kiradi", "30 ming", "instruktorga 30", "instruktor ulushi", "pullik chek", "chorsu"],
+    who: "kassir",
+    where: "Admin → Avtoshkolalar → guruh → «Pullik o'quvchilar»; chek — «QR chek» bo'limi",
+    page: "kassa",
+    text: "Ba'zi avtoshkola o'quvchilari har kelishida to'lab kiradi (masalan 100 000 so'm): faqat 1 soat, kuniga 1 marta. Chek QR kodli, instruktor o'z panelida uradi. Chekni urgan instruktorga ulush (masalan 30 000) faqat hisobotda ko'rinadi.",
+    steps: [
+      "Admin panel → «Avtoshkolalar» → avtoshkolani va guruhni oching.",
+      "«Pullik o'quvchilar» tugmasini bosing, to'laydiganlarni belgilab «Saqlash».",
+      "Kassada «QR chek» bo'limida o'quvchini tanlang — to'q sariq «PULLIK» qutisi chiqadi.",
+      "Pulni oling, Naqd / Terminal / Klik ni tanlang va chek chiqaring.",
+      "Instruktorlarga ulush: «Kunlik hisobot» → «Instruktorlarga — pullik o'quvchilar»."
+    ],
+    tips: [
+      "Pullik o'quvchini «Davomat yozish» orqali tekin yozib bo'lmaydi — dastur «QR chek» bo'limiga yuboradi.",
+      "Bir kunda ikkinchi pullik chek chiqmaydi.",
+      "Chek bekor qilinsa pul hisobotdan chiqadi — pulni o'quvchiga qaytaring.",
+      "Narx va instruktor ulushi shu oynaning o'zida o'zgartiriladi."
+    ],
+    related: ["hisobot", "kunlik-excel"]
+  },
+  {
     id: "kunlik-excel",
     title: "Kunlik Excel faylini yuklab olish",
     keys: ["excel", "eksel", "kunlik excel", "excel yuklab olish", "excel fayl", "xlsx", "jadval excel", "yuklab olish", "skachat", "hisobotni excelga", "export", "eksport", "hisobot varagi"],

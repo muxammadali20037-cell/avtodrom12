@@ -522,6 +522,19 @@ table.tbl td b { font-weight: 700; }
 .badge-amber { background: var(--amber-surface); color: var(--amber); }
 .badge-grey { background: #f1f5f9; color: var(--muted); }
 .badge-purple { background: #f3e8ff; color: #6b21a8; }
+.badge-paid { background: #ffedd5; color: #c2410c; font-weight: 800; letter-spacing: .3px; }
+.pd-list { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; margin-top: 8px; }
+.pd-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.pd-row:last-child { border-bottom: 0; }
+.pd-row input { width: 18px; height: 18px; flex: none; accent-color: #ea580c; }
+.pd-row.on { background: #fff7ed; }
+.pd-row .pd-n { flex: 1; font-weight: 600; }
+.kz-paid { margin-top: 12px; border: 2px solid #fdba74; background: #fff7ed; border-radius: 14px; padding: 12px; }
+.kz-paid-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.kz-paid .kz-paid-sum { display: inline; font-size: 22px; font-weight: 900; color: #9a3412; margin: 0; }
+.kz-paid .badge-paid { display: inline-flex; color: #c2410c; font-size: 12px; margin: 0; }
+#kzPaySeg .seg-btn.active { background: #ea580c; color: #fff; }
+.seg-btn:disabled { opacity: .35; cursor: not-allowed; }
 
 /* ===== 18. QIDIRUV & FILTR ===== */
 .search-bar { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
@@ -1988,6 +2001,8 @@ body.sheet-open { overflow: hidden; }
 
         <!-- Avtoshkolalar va instruktorlar kesimi -->
         <div class="dash-two" id="rdBreak"></div>
+        <!-- Instruktorlarga — pullik avtoshkola o'quvchilari (chekni urganiga ulush) -->
+        <div id="rdPaidIns"></div>
         <!-- Davr tanlanganda: har bir kun alohida -->
         <div id="rdDays"></div>
 
@@ -2427,6 +2442,8 @@ const esc = s => String(s === null || s === undefined ? '' : s)
 /* Pul: har doim bo'sh joy bilan ajratiladi. uz-UZ ICU ba'zi qurilmalarda
    vergul qo'yadi — chek bilan ekran bir xil ko'rinishi uchun qo'lda yozamiz */
 const money = n => String(Math.round(num(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + " so'm";
+/* PULLIK avtoshkola o'quvchisi: har kelishida to'lab kiradi (QR chek bo'limida) */
+const isPaidSt = st => !!(st && (st.paid_lesson === true || st.paid_lesson === 't' || st.paidLesson === true));
 const dur = n => {
   n = Math.max(0, Math.floor(num(n)));
   const h = Math.floor(n / 3600), m = Math.floor(n % 3600 / 60), s = n % 60;
@@ -3584,7 +3601,7 @@ const AccCars = {
       + list.map((x, i) => {
         const inside = x.status !== 'completed';
         const sec = inside ? Math.max(0, (Date.now() - new Date(x.started_at).getTime()) / 1000) : num(x.duration_seconds);
-        const payTxt = x.is_school ? '<span class="text-muted">avtoshkola</span>' : (this.pay(x) || (num(x.debt) ? '' : '<span class="text-muted">—</span>'))
+        const payTxt = (x.is_school && !this.pay(x)) ? '<span class="text-muted">avtoshkola</span>' : (this.pay(x) || (num(x.debt) ? '' : '<span class="text-muted">—</span>'))
           + (num(x.debt) ? (this.pay(x) ? '<br>' : '') + '<span style="color:#b45309">' + esc(money(x.debt)) + ' qarz</span>' : '');
         return '<tr><td data-label="№">' + (i + 1) + '</td><td data-label="Raqam"><b>' + esc(x.plate) + '</b></td>'
           + '<td data-label="Kirdi">' + esc(timeOnly(x.started_at)) + '</td>'
@@ -4868,6 +4885,8 @@ document.addEventListener('click', e => { if (!host.contains(e.target)) hide(); 
 const Kassa = {
   schoolId: '', minutes: 60, student: null, list: [], lastCode: '', busy: false,
   quota: null, quotaFor: '',
+  /* PULLIK o'quvchi: narx sozlamadan, to'lov turi har safar tanlanadi */
+  paidPrice: 100000, payMethod: '',
 
   onEnter() {
     if (!STATE.studentsLoaded) Data.reloadStudents().then(() => this.renderSuggest());
@@ -4890,6 +4909,7 @@ const Kassa = {
     try {
       const d = await api('/receipts/config');
       this.schoolId = d.school_id ? String(d.school_id) : '';
+      if (d.paid_price) this.paidPrice = num(d.paid_price);
       if (d.default_minutes) this.setMinutes(d.default_minutes);
       this.fillSchools();
       this.paintSchoolHint();
@@ -4923,6 +4943,8 @@ const Kassa = {
   },
 
   setMinutes(m) {
+    /* Pullik o'quvchi faqat 1 soat oladi */
+    if (this.student && isPaidSt(this.student) && Number(m) !== 60) { toast('Pullik o\'quvchi faqat 1 soat oladi.', 'warn'); m = 60; }
     this.minutes = Math.max(15, Number(m) || 60);
     $$('#kzMinSeg .seg-btn').forEach(b => b.classList.toggle('active', Number(b.dataset.m) === this.minutes));
     this.paintQuota();   /* darslar soni o'zgarsa «nechinchi kelishi» ham o'zgaradi */
@@ -4950,6 +4972,10 @@ const Kassa = {
     const q = this.quota;
     if (!q) { el.innerHTML = '<span class="muted">Darslar soni yuklanmoqda…</span>'; return; }
     if (q.failed) { el.innerHTML = '<span class="muted">Darslar sonini olib bo\'lmadi — chek baribir chiqadi.</span>'; return; }
+    if (isPaidSt(this.student)) {
+      el.innerHTML = 'Hozirgacha <b>' + num(q.used) + '</b> dars · Bu safar <b>' + (num(q.used) + 1) + '-kelishi</b> · <b style="color:#c2410c">pullik</b> (bepul limit ishlamaydi)';
+      return;
+    }
     const n = this.lessonsNow();
     const next = num(q.used) + n;
     const over = Math.max(0, next - num(q.limit));
@@ -4985,7 +5011,8 @@ const Kassa = {
     if (b && !this.busy) {
       const blocked = this.accessBlocked();
       b.disabled = blocked;
-      b.textContent = blocked ? 'Kirish muddati tugagan — chek chiqmaydi' : 'QR chek chiqarish';
+      b.textContent = blocked ? 'Kirish muddati tugagan — chek chiqmaydi'
+        : (isPaidSt(this.student) ? money(this.paidPrice) + ' olib, QR chek chiqarish' : 'QR chek chiqarish');
     }
   },
 
@@ -5023,7 +5050,7 @@ const Kassa = {
     const q = raw.trim();
     if (!this.schoolId) { box.classList.add('hidden'); return; }
     const stBtn = (s, sub) => '<button type="button" data-act="kzPick" data-id="' + esc(s.id) + '">'
-      + '<b>' + esc(s.full_name || s.fullName) + '</b>'
+      + '<b>' + esc(s.full_name || s.fullName) + (isPaidSt(s) ? ' <span class="badge badge-paid">PULLIK</span>' : '') + '</b>'
       + '<small>' + esc(sub !== undefined ? sub : (s.group_name || s.groupName ? CascadePick.groupLabel(s.group_name || s.groupName) : 'guruhsiz')) + '</small></button>';
     const rank = (list, query) => list
       .map((s, i) => ({ s: s, sc: matchScore(stName(s), query, s.phone), i: i }))
@@ -5085,11 +5112,43 @@ const Kassa = {
       + '<div class="muted" style="font-size:12px">' + esc(s.school_name || s.schoolName || '')
       + (s.group_name || s.groupName ? ' · ' + esc(s.group_name || s.groupName) : '') + '</div>'
       + '<div id="kzQuota" style="font-size:13px;margin-top:6px"></div>'
-      + '<div id="kzAccess"></div>' + Card.panelHTML(s) + '</div>'
+      + '<div id="kzAccess"></div>' + Card.panelHTML(s)
+      + (isPaidSt(s) ? this.paidBoxHTML() : '') + '</div>'
       + '<button class="btn btn-light btn-sm" type="button" data-act="kzPick" data-id="">O\'zgartirish</button>';
+    this.payMethod = '';
+    this.paintPaid();
     const p = Promise.all([this.loadQuota(s.id), this.loadAccess(s.id)]).catch(() => null);
     setTimeout(() => { const b = $('kzIssueBtn'); if (b) b.focus(); }, 60);
     return p;
+  },
+
+  paidBoxHTML() {
+    return '<div class="kz-paid" id="kzPaid">'
+      + '<div class="kz-paid-top"><span class="badge badge-paid">PULLIK O\'QUVCHI</span>'
+      + '<span class="kz-paid-sum">' + esc(money(this.paidPrice)) + '</span></div>'
+      + '<div class="muted" style="font-size:12px;margin:6px 0 8px">Har kelishida to\'laydi · faqat <b>1 soat</b> · kuniga 1 marta. Pulni olib, to\'lov turini belgilang:</div>'
+      + '<div class="seg full" id="kzPaySeg">'
+      + '<button class="seg-btn" type="button" data-act="kzPay" data-m="cash"><i class="fa-solid fa-money-bill" aria-hidden="true"></i> Naqd</button>'
+      + '<button class="seg-btn" type="button" data-act="kzPay" data-m="terminal"><i class="fa-solid fa-credit-card" aria-hidden="true"></i> Terminal</button>'
+      + '<button class="seg-btn" type="button" data-act="kzPay" data-m="click"><i class="fa-solid fa-mobile-screen" aria-hidden="true"></i> Klik</button>'
+      + '</div></div>';
+  },
+  setPay(m) {
+    this.payMethod = ['cash', 'terminal', 'click'].includes(m) ? m : '';
+    if (this.payMethod && $('kzErr')) $('kzErr').innerHTML = '';
+    this.paintPaid();
+  },
+  /* Pullik o'quvchida: 1 soat qulflanadi, tugma matnida summa */
+  paintPaid() {
+    const paid = !!(this.student && isPaidSt(this.student));
+    if (paid && this.minutes !== 60) { this.minutes = 60; }
+    $$('#kzMinSeg .seg-btn').forEach(b => {
+      b.classList.toggle('active', Number(b.dataset.m) === this.minutes);
+      b.disabled = paid && Number(b.dataset.m) !== 60;
+    });
+    $$('#kzPaySeg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.m === this.payMethod));
+    const btn = $('kzIssueBtn');
+    if (btn && !this.busy) btn.textContent = paid ? money(this.paidPrice) + ' olib, QR chek chiqarish' : 'QR chek chiqarish';
   },
 
   async issue() {
@@ -5099,14 +5158,19 @@ const Kassa = {
     if (!this.schoolId) return err('Avval chek beriladigan avtoshkolani tanlang');
     if (!this.student) return err("O'quvchini tanlang");
     if (this.accessBlocked()) return err(this.access.error || 'Kirish muddati tugagan');
+    const paid = isPaidSt(this.student);
+    if (paid && !this.payMethod) {
+      const b0 = document.querySelector('#kzPaySeg .seg-btn'); if (b0) b0.focus();
+      return err('Pullik o\'quvchi: ' + money(this.paidPrice) + ' oling va to\'lov turini tanlang (Naqd / Terminal / Klik)');
+    }
 
     this.busy = true;
     const btn = $('kzIssueBtn'); btn.disabled = true; btn.textContent = 'Chiqarilmoqda…';
     try {
       const picked = this.student;
-      const d = await api('/receipts', { method: 'POST', body: jsonBody({
-        student_id: picked.id, planned_minutes: this.minutes
-      }) });
+      const d = await api('/receipts', { method: 'POST', body: jsonBody(Object.assign({
+        student_id: picked.id, planned_minutes: paid ? 60 : this.minutes
+      }, paid ? { payment_method: this.payMethod } : {})) });
       const r = d.receipt || {};
       /* Davomat serverda yozildi — o'quvchining darslar sonini shu yerda
          ham yangilaymiz (boshqa sahifalarda eski son turib qolmasin). */
@@ -5119,7 +5183,7 @@ const Kassa = {
       /* Shaxsiy QR — yoqilgan bo'lsa, o'quvchining BIRINCHI chekida */
       if (Card.needs(picked)) { const no = await Card.issue(picked); if (no) r.card_no = no; }
       this.showReceipt(r);
-      toast('Davomat yozildi: ' + (r.student_name || stName(picked))
+      toast((r.paid ? money(r.amount) + ' qabul qilindi · ' : '') + 'Davomat yozildi: ' + (r.student_name || stName(picked))
         + (r.visit_index ? ' — ' + num(r.visit_index) + '-kelishi' : ''),
         num(r.over_lessons) > 0 ? 'warn' : undefined);
       this.reset();
@@ -5128,11 +5192,12 @@ const Kassa = {
       err(e.message || 'Chek chiqarilmadi');
       if (/muddat|muhlat|kira oladi/i.test(String(e.message)) && this.student) { this.busy = false; this.loadAccess(this.student.id); }
     }
-    finally { this.busy = false; btn.disabled = false; btn.textContent = 'QR chek chiqarish'; this.paintAccess(); }
+    finally { this.busy = false; btn.disabled = false; btn.textContent = 'QR chek chiqarish'; this.paintAccess(); this.paintPaid(); }
   },
 
   reset() {
     this.student = null;
+    this.payMethod = '';
     this.groupPick = '';
     this.quota = null; this.quotaFor = '';
     this.access = null; this.accessFor = '';
@@ -5140,6 +5205,7 @@ const Kassa = {
     $('kzSearch').value = '';
     $('kzPicked').classList.add('hidden');
     $('kzSuggest').classList.add('hidden');
+    this.paintPaid();
     this.focusFirst();
   },
 
@@ -5193,7 +5259,8 @@ const Kassa = {
       const s = d.summary || {};
       const badge = $('kassaCount'); if (badge) badge.textContent = s.open ? String(s.open) : '';
       $('kzSummary').innerHTML = 'Jami <b>' + (s.total || 0) + '</b> · kutilmoqda <b>' + (s.open || 0) +
-        '</b> · ishlatilgan <b>' + (s.scanned || 0) + '</b> · bekor <b>' + (s.cancelled || 0) + '</b>';
+        '</b> · ishlatilgan <b>' + (s.scanned || 0) + '</b> · bekor <b>' + (s.cancelled || 0) + '</b>'
+        + (num(s.paid) ? ' · <b style="color:#c2410c">pullik ' + num(s.paid) + ' ta — ' + esc(money(s.paid_sum)) + '</b>' : '');
       this.renderList();
     } catch (e) {
       $('kzSummary').textContent = '';
@@ -5211,6 +5278,7 @@ const Kassa = {
       + '<div><b>' + esc(r.code) + '</b><div class="muted" style="font-size:12px">'
       + esc(r.student_name || r.customer_name || '—')
       + (r.instructor_name ? ' · ' + esc(r.instructor_name) : '')
+      + (r.paid ? ' · <span class="badge badge-paid">PULLIK ' + esc(money(r.amount)) + (r.method_text ? ' · ' + esc(r.method_text) : '') + '</span>' : '')
       + ' · ' + (r.planned_minutes || 60) + ' daq'
       + (r.visit_index ? ' · <b>' + num(r.visit_index) + '-kelishi</b>' : '')
       + (num(r.over_lessons) > 0 ? ' · <b class="text-red">limitdan oshgan</b>' : '')
@@ -5233,7 +5301,9 @@ const Kassa = {
   },
 
   async cancel(id) {
-    const ok = await confirmModal({ title: 'Chekni bekor qilasizmi?', text: 'Bekor qilingan chek bilan dars boshlanmaydi. Shu chek bilan yozilgan davomat ham bekor qilinadi.', okText: 'Bekor qilish' });
+    const rec = (this.list || []).find(x => String(x.id) === String(id)) || {};
+    const ok = await confirmModal({ title: 'Chekni bekor qilasizmi?', text: 'Bekor qilingan chek bilan dars boshlanmaydi. Shu chek bilan yozilgan davomat ham bekor qilinadi.'
+      + (rec.paid ? ' Pullik chek: ' + money(rec.amount) + ' hisobotdan olib tashlanadi — pulni o\'quvchiga qaytaring.' : ''), okText: 'Bekor qilish' });
     if (!ok) return;
     try { await api('/receipts/' + encodeURIComponent(id) + '/cancel', { method: 'POST', body: '{}' }); toast('Chek bekor qilindi.'); this.load(); }
     catch (e) { toast(e.message || 'Bekor qilinmadi', 'error'); }
@@ -5251,6 +5321,12 @@ document.addEventListener('keydown', e => {
     const box = $('kzSuggest');
     const first = box && !box.classList.contains('hidden') && box.querySelector('button[data-act="kzPick"], button[data-act="kzGroup"]');
     if (first && (e.target.value.trim() || Kassa.groupPick)) { e.preventDefault(); first.click(); return; }
+  }
+  /* Pullik: to'lov turi tugmasida Enter — avval turni tanlaydi */
+  if (e.key === 'Enter' && e.target && e.target.dataset && e.target.dataset.act === 'kzPay') {
+    e.preventDefault(); Kassa.setPay(e.target.dataset.m);
+    const ib = $('kzIssueBtn'); if (ib) ib.focus();
+    return;
   }
   if (e.key === 'Enter' && Kassa.student && !Kassa.busy) { e.preventDefault(); if (!Kassa.accessBlocked()) Kassa.issue(); }
 });
@@ -5700,12 +5776,13 @@ const Add = {
     return (s && this.accessFor === String(s.id)) ? this.access : null;
   },
   syncAccessBlock() {
-    const blocked = STATE.form.customerType === 'school' && Access.blocked(this.accessNow());
+    const paidSt = STATE.form.customerType === 'school' && isPaidSt(STATE.form.student);
+    const blocked = paidSt || (STATE.form.customerType === 'school' && Access.blocked(this.accessNow()));
     ['startBtn', 'attendOnlyBtn'].forEach(id => {
       const b = $(id);
       if (!b || b.classList.contains('is-busy')) return;
       b.disabled = !!blocked;
-      if (blocked) b.title = 'Kirish muddati tugagan'; else b.removeAttribute('title');
+      if (blocked) b.title = paidSt ? 'Pullik o\'quvchi — «QR chek» bo\'limida' : 'Kirish muddati tugagan'; else b.removeAttribute('title');
     });
   },
 
@@ -6392,7 +6469,13 @@ const Add = {
          «Shu sessiyadan keyin» degan son operatorni chalkashtirardi. */
       + '<div class="autofill-item"><span>Kelgan darslari</span><b>' + total + ' dars</b></div>'
       + '</div>'
-      + this.quotaHTML()
+      + (isPaidSt(s)
+          ? '<div class="kz-paid" style="margin-top:10px"><div class="kz-paid-top"><span class="badge badge-paid">PULLIK O\'QUVCHI</span>'
+            + '<span class="kz-paid-sum">' + esc(money(Kassa.paidPrice)) + '</span></div>'
+            + '<div style="font-size:13px;margin:6px 0 10px">Bu o\'quvchi har kelishida to\'laydi — davomat bu yerda yozilmaydi. '
+            + '<b>«QR chek»</b> bo\'limida pulni olib, chek chiqaring (1 soat).</div>'
+            + '<button class="btn btn-green btn-sm" type="button" data-act="paidToKassa" data-id="' + esc(s.id) + '"><i class="fa-solid fa-qrcode" aria-hidden="true"></i> QR chek bo\'limida ochish</button></div>'
+          : this.quotaHTML())
       + Access.boxHTML(this.accessNow(), 'add')
       + Card.panelHTML(s)
       + '<div class="field-help" style="margin-top:8px">1 soat = 1 dars. Yakuniy hisob serverda yangilanadi.</div></div>';
@@ -8223,7 +8306,9 @@ const DayExcel = {
       ws.mergeCells(2, 1, 2, cols);
       const d = ws.getCell(2, 1); d.value = period; d.font = { name: 'Calibri', size: 12, color: { argb: 'FF475569' } }; d.alignment = { horizontal: 'center' };
     };
-    const paidRows = rows.filter(r => !isSchoolRow(r)).slice().sort((a, b) => new Date(a.started_at) - new Date(b.started_at));
+    /* Pullik avtoshkola o'quvchisining to'lovi ham kassa puli — JISMONIY da
+       (HISOBOT shu varaqdan postlar bo'yicha sanaydi); davomati KURS da ham */
+    const paidRows = rows.filter(r => !isSchoolRow(r) || num(r.amount) > 0).slice().sort((a, b) => new Date(a.started_at) - new Date(b.started_at));
     const schoolRows = rows.filter(r => isSchoolRow(r)).slice().sort((a, b) => new Date(a.started_at) - new Date(b.started_at));
 
     /* ---------- JISMONIY ---------- */
@@ -8274,7 +8359,7 @@ const DayExcel = {
       const k = plateKeyOf(r);
       if (k !== gKey) { gKey = k; gNo++; if (i) gStarts.push(rr); }
       row.getCell(1).value = i + 1;
-      row.getCell(2).value = x.pay ? (r.session_day ? this.fullDate(r.session_day).slice(0, 5) + ' qarzi' : 'qarz') + (num(r.cash_amount) + num(r.terminal_amount) + num(r.click_amount) < 0 ? ' (bekor qilindi)' : '') : (r.school_name || '');
+      row.getCell(2).value = x.pay ? (r.session_day ? this.fullDate(r.session_day).slice(0, 5) + ' qarzi' : 'qarz') + (num(r.cash_amount) + num(r.terminal_amount) + num(r.click_amount) < 0 ? ' (bekor qilindi)' : '') : (r.school_name ? r.school_name + (isSchoolRow(r) ? ' · pullik' : '') : '');
       row.getCell(3).value = r.plate || r.driver_name || '';
       row.getCell(4).value = x.pay ? null : this.dayFrac(r.started_at);
       row.getCell(5).value = x.open || x.pay ? null : this.dayFrac(r.finished_at);
@@ -8493,7 +8578,7 @@ const DayExcel = {
     const debtSum = paidRows.reduce((a, r) => a + num(r.debt_then !== undefined ? r.debt_then : r.debt_amount), 0);
     if (debtSum > 0) { const dr = H.getRow(h); dr.getCell(2).value = 'To\'lanmagan (keyin to\'laydi)'; dr.getCell(3).value = debtSum; dr.getCell(3).numFmt = MONEY;
       dr.getCell(3).font = { color: { argb: 'FFB91C1C' }, bold: true }; box(H, h, h, 2, 3); h++; }
-    const cnt = H.getRow(h); cnt.getCell(2).value = 'Avtomobillar soni'; cnt.getCell(3).value = cars.length; box(H, h, h, 2, 3); h++;
+    const cnt = H.getRow(h); cnt.getCell(2).value = 'Avtomobillar soni'; cnt.getCell(3).value = cars.filter(x => !isSchoolRow(x.r)).length; box(H, h, h, 2, 3); h++;
     const att = H.getRow(h); att.getCell(2).value = 'Avtoshkola davomati (dars)'; att.getCell(3).value = { formula: 'KURS!H' + (kEnd + 1) }; box(H, h, h, 2, 3); h++;
     h++;
     section('XARAJATLAR');
@@ -8820,7 +8905,65 @@ const EntryTicket80 = {
      ism, avtoshkola va guruh, dars davomiyligi, nechinchi kelishi, sana,
      TEKIN yoki LIMIT TUGAGAN. Jami darslar, izoh va sarlavhalar olib
      tashlandi. QR 30 mm — telefon kamerasi bemalol o'qiydi. */
+  /* PULLIK avtoshkola o'quvchisi cheki — Avtodrom kassasidagi pullik chek
+     ko'rinishida: summa, to'lov turi, post, QR va 5 xonali raqam. */
+  paidReceiptHTML(r) {
+    let svg = '';
+    try {
+      if (typeof qrcode === 'function') {
+        const q = qrcode(0, 'M'); q.addData(String(r.code)); q.make();
+        svg = q.createSvgTag({ cellSize: 2, margin: 0, scalable: true });
+      }
+    } catch (e) { svg = ''; }
+    const tm = v => {
+      const t = new Date(v || Date.now());
+      if (Number.isNaN(t.getTime())) return '';
+      const k = new Date(t.getTime() + 5 * 3600e3).toISOString();   /* Toshkent vaqti */
+      return k.slice(8, 10) + '.' + k.slice(5, 7) + '.' + k.slice(0, 4) + ' ' + k.slice(11, 16);
+    };
+    const place = [r.school_name, r.group_name ? r.group_name + '-guruh' : ''].filter(Boolean).join(' · ');
+    const short = String(r.code || '').replace(/^AVS-/, '');
+    const methods = { cash: 'Naqd', terminal: 'Terminal', click: 'Klik' };
+    const post = num(r.post) || num(r.pay_post) || 1;
+    return this.ticketShell('Chek',
+        '<style>'
+      + '.t{padding:2mm 3mm;font-family:ui-monospace,"Courier New",monospace;font-size:11.5px;line-height:1.3;font-weight:600}.pad{height:4mm}'
+      + '.rh{text-align:center;font-size:13px;font-weight:900;letter-spacing:.04em;line-height:1.2}'
+      + '.hr{border-top:1.5px dashed #000;margin:5px 0}'
+      + '.rrow{display:flex;justify-content:space-between;align-items:baseline;gap:6px}'
+      + '.rrow b{font-weight:800;text-align:right}'
+      + '.rname{font-size:12.5px;font-weight:900;overflow-wrap:anywhere}'
+      + '.rsum{display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-size:15px;font-weight:900}'
+      + '.rsum small{font-size:11px;font-weight:800}'
+      + '.rqr{display:flex;align-items:center;gap:8px}'
+      + '.qrBox{flex:none;width:24mm;height:24mm}.qrBox svg{width:24mm;height:24mm;display:block}'
+      + '.rnum{flex:1;text-align:center}'
+      + '.rnum .l{font-size:9px;font-weight:800;letter-spacing:.08em}'
+      + '.rnum .n{font-size:30px;font-weight:900;letter-spacing:.12em;line-height:1.05;margin:1px 0 2px}'
+      + '.rnum .k{font-size:9px;font-weight:700}'
+      + '.rtip{text-align:center;font-size:8.5px;font-weight:700;margin-top:4px;line-height:1.25}'
+      + '.tag{display:inline-block;border:1.5px solid #000;padding:0 4px;font-weight:900;font-size:10.5px;margin-top:2px}'
+      + '</style>'
+      + '<div class="rh">TASH INDEX AVTODROM</div>'
+      + '<div class="hr"></div>'
+      + '<div class="rrow"><span class="rname">' + esc(r.student_name || r.customer_name || '—') + '</span></div>'
+      + (place ? '<div>' + esc(place) + '</div>' : '')
+      + '<div>' + (num(r.planned_minutes || 60) === 60 ? '1 soat' : num(r.planned_minutes) + ' daq')
+      + (r.visit_index ? ' · ' + num(r.visit_index) + '-kelishi' : '') + ' · <span class="tag">AVTOSHKOLA · PULLIK</span></div>'
+      + '<div class="rrow"><span>Vaqt</span><b>' + esc(tm(r.issued_at)) + '</b></div>'
+      + '<div class="hr"></div>'
+      + '<div class="rsum"><span>' + esc(money(r.amount)) + '</span><small>' + esc(r.method_text || methods[r.payment_method] || '') + '</small></div>'
+      + '<div class="rrow"><span>' + esc(tm(r.issued_at)) + '</span><span>' + post + '-POST</span></div>'
+      + '<div class="hr"></div>'
+      + '<div class="rqr"><div class="qrBox">' + svg + '</div>'
+      + '<div class="rnum"><div class="l">CHEK RAQAMI</div><div class="n">' + esc(short) + '</div><div class="k">' + esc(r.code || '') + '</div></div></div>'
+      + '<div class="rtip">Instruktorga ko‘rsating · istalgan instruktor uradi<br>QR o‘qilmasa — 5 xonali raqamni kiriting</div>'
+      + (r.card_no ? this.cardBlock(r.card_no) : ''),
+      true);
+  },
+
   qrReceiptHTML(r) {
+    if (r && r.paid) return this.paidReceiptHTML(r);
     const over = num(r.over_lessons) > 0;
     let svg = '';
     try {
@@ -11591,6 +11734,7 @@ const Reports = {
     const all = this.allRows();
     const paid = this.totals(all.filter(r => !isSchoolRow(r)));
     const sch  = this.totals(all.filter(isSchoolRow));
+    const schPaid = this.totals(all.filter(r => isSchoolRow(r) && num(r.amount) > 0));
 
     const card = (cls, title, sub, nums, lines) =>
       '<div class="dcard ' + cls + '"><h4>' + esc(title) + '</h4>'
@@ -11610,7 +11754,7 @@ const Reports = {
         ['Naqd', esc(money(paid.cash))],
         ['Terminal', esc(money(paid.terminal))]
       ])
-      + card('school', 'Avtoshkola — davomat', 'Davomatga yozilgan o\'quvchilar (to\'lovsiz)', [
+      + card('school', 'Avtoshkola — davomat', schPaid.n ? 'Davomat; pullik o\'quvchilar to\'lab kirgan' : 'Davomatga yozilgan o\'quvchilar (to\'lovsiz)', [
         [sch.n, 'ta dars'],
         [esc(hoursText(sch.hours)), 'uchirilgan vaqt'],
         [sch.uniq, "ta o'quvchi"]
@@ -11618,7 +11762,7 @@ const Reports = {
         ['Avtoshkolalar', String(new Set(all.filter(isSchoolRow)
           .map(r => r.school_name).filter(Boolean)).size)],
         ["O'rtacha", esc(hoursText(sch.n ? sch.hours / sch.n : 0)) + ' / dars']
-      ]);
+      ].concat(schPaid.n ? [['Pullik o\'quvchilar: ' + schPaid.n + ' ta', esc(money(schPaid.amount))]] : []));
   },
 
   /* Avtoshkolalar va instruktorlar kesimi */
@@ -11746,6 +11890,12 @@ const Reports = {
     const P = {};
     const get = n => (P[n] = P[n] || { cars: 0, cash: 0, terminal: 0, click: 0, debt: 0, exp: 0, expCash: 0 });
     get(1); get(2);
+    /* Pullik avtoshkola o'quvchisining to'lovi ham kassaga tushgan pul —
+       postga qo'shiladi (mashina soni va qarzga emas) */
+    this.allRows().filter(r => isSchoolRow(r) && num(r.amount) > 0).forEach(r => {
+      const x = get(num(r.pay_post) || num(r.post) || 1);
+      x.cash += num(r.cash_amount); x.terminal += num(r.terminal_amount); x.click += num(r.click_amount);
+    });
     this.allRows().filter(r => !isSchoolRow(r)).forEach(r => {
       const open = num(r.post) || 1, pay = num(r.pay_post) || open;
       get(open).cars++;
@@ -11839,12 +11989,83 @@ const Reports = {
       $('rdtime').textContent = dur(rows.reduce((a, x) => a + num(x.duration_seconds), 0));
       this.render();
       Active.renderKpi();
+      this.loadPaidIns(r, seq);
     } catch (e) {
       const off = e && e.status === 0;
       if (host) host.innerHTML = emptyState(off ? 'fa-plug-circle-xmark' : 'fa-triangle-exclamation', off ? 'Internet yo\'q' : 'Hisobot yuklanmadi',
         off ? 'Hisobot serverdan olinadi. Internetsiz yozilganlar internet qaytgach hisobotga tushadi.' : e.message, true);
       if (STATE.page === 'daily' && !off) toast(e.message, 'error');
     }
+  },
+  /* ===== INSTRUKTORLARGA — PULLIK O'QUVCHILAR =====
+     Pullik avtoshkola o'quvchisi chekini URGAN instruktorga har chek uchun
+     ulush (odatda 30 000). Faqat hisobot — kassadan pul chiqmaydi. */
+  async loadPaidIns(r, seq) {
+    const host = $('rdPaidIns'); if (!host) return;
+    try {
+      const d = await api('/receipts/paid-report?from=' + encodeURIComponent(r.from) + '&to=' + encodeURIComponent(r.to));
+      if (seq !== this.loadSeq) return;
+      this.paidIns = d;
+      this.renderPaidIns();
+    } catch (e) { host.innerHTML = ''; }
+  },
+  renderPaidIns() {
+    const host = $('rdPaidIns'); if (!host) return;
+    const d = this.paidIns || {}, s = d.summary || {};
+    if (!num(s.receipts)) { host.innerHTML = ''; return; }
+    const list = d.instructors || [];
+    const open = (d.rows || []).filter(x => x.status !== 'scanned' || !x.instructor);
+    const tm = v => { if (!v) return '—'; const k = new Date(new Date(v).getTime() + 5 * 3600e3).toISOString(); return esc(k.slice(8, 10) + '.' + k.slice(5, 7) + ' ' + k.slice(11, 16)); };
+    host.innerHTML = '<div class="panel" style="border:2px solid #fdba74">'
+      + '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">'
+      + '<div><h4 style="margin:0 0 2px;font-size:15px"><i class="fa-solid fa-money-bill-wave" style="color:#ea580c" aria-hidden="true"></i> Instruktorlarga — pullik o\'quvchilar</h4>'
+      + '<div class="text-muted" style="font-size:12px">Chekni urgan instruktorga har chek uchun ulush. Faqat hisobot — kassadan pul chiqmaydi.</div></div>'
+      + '<button class="btn btn-light btn-sm" type="button" data-act="paidInsXls"><i class="fa-solid fa-file-excel" aria-hidden="true"></i> Excel</button></div>'
+      + '<div class="dnums" style="margin:12px 0">'
+      + '<div class="dnum"><div class="v">' + num(s.receipts) + '</div><div class="k">ta pullik chek</div></div>'
+      + '<div class="dnum"><div class="v">' + esc(money(s.amount)) + '</div><div class="k">o\'quvchilardan olindi</div></div>'
+      + '<div class="dnum"><div class="v" style="color:#c2410c">' + esc(money(s.share)) + '</div><div class="k">instruktorlarga</div></div>'
+      + '</div>'
+      + (list.length
+          ? '<div class="table-wrap responsive"><table class="tbl" style="min-width:0"><thead><tr><th>№</th><th>Instruktor</th><th>Cheklar</th><th>O\'quvchilardan</th><th>Instruktorga</th></tr></thead><tbody>'
+            + list.map((x, i) => '<tr><td data-label="№">' + (i + 1) + '</td><td data-label="Instruktor"><b>' + esc(x.instructor) + '</b></td>'
+              + '<td data-label="Cheklar">' + num(x.receipts) + ' ta</td>'
+              + '<td data-label="O\'quvchilardan">' + esc(money(x.amount)) + '</td>'
+              + '<td data-label="Instruktorga"><b style="color:#c2410c">' + esc(money(x.share)) + '</b></td></tr>').join('')
+            + '<tr style="font-weight:800;background:#fff7ed"><td data-label=""></td><td data-label="">Jami</td><td data-label="Cheklar">' + num(s.scanned) + ' ta</td>'
+            + '<td data-label="O\'quvchilardan">' + esc(money(list.reduce((a, x) => a + num(x.amount), 0))) + '</td>'
+            + '<td data-label="Instruktorga"><b style="color:#c2410c">' + esc(money(s.share)) + '</b></td></tr>'
+            + '</tbody></table></div>'
+          : '<div class="text-muted" style="font-size:13px">Hali hech bir instruktor pullik chekni urmagan.</div>')
+      + (open.length
+          ? '<div style="margin-top:12px;font-size:13px"><b>Hali urilmagan: ' + open.length + ' ta</b> <span class="text-muted">— instruktor urganda ulush unga yoziladi</span>'
+            + '<div style="margin-top:6px;display:flex;flex-direction:column;gap:4px">'
+            + open.slice(0, 30).map(x => '<div>' + esc(x.code) + ' · ' + esc(x.student_name || '—') + ' <span class="text-muted">· ' + tm(x.issued_at) + '</span></div>').join('')
+            + '</div></div>'
+          : '')
+      + '</div>';
+  },
+  paidInsXls() {
+    const d = this.paidIns || {};
+    if (!(d.rows || []).length) { toast('Pullik chek yo\'q.', 'warn'); return; }
+    const head = ['Sana', 'Chek', 'O\'quvchi', 'Guruh', 'To\'lov', 'Summa', 'Instruktor', 'Urilgan', 'Instruktorga'];
+    const tk = v => { if (!v) return ''; const k = new Date(new Date(v).getTime() + 5 * 3600e3).toISOString(); return k.slice(8, 10) + '.' + k.slice(5, 7) + '.' + k.slice(0, 4) + ' ' + k.slice(11, 16); };
+    const rows = (d.rows || []).map(x => [tk(x.issued_at), x.code, x.student_name || '', x.group_name || '', x.method_text || '',
+      num(x.amount), x.instructor || '', x.status === 'scanned' ? tk(x.scanned_at) : 'urilmagan', x.status === 'scanned' && x.instructor ? num(x.instructor_share) : 0]);
+    const esc2 = v => String(v === null || v === undefined ? '' : v).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    const html = '<html><head><meta charset="utf-8"></head><body><table border="1">'
+      + '<tr><th colspan="9">Instruktorlarga — pullik o\'quvchilar · ' + esc2(d.from) + (d.to !== d.from ? ' — ' + esc2(d.to) : '') + '</th></tr>'
+      + '<tr>' + head.map(h => '<th>' + esc2(h) + '</th>').join('') + '</tr>'
+      + rows.map(r => '<tr>' + r.map(c => '<td>' + esc2(c) + '</td>').join('') + '</tr>').join('')
+      + '<tr></tr><tr><th>Instruktor</th><th>Cheklar</th><th>Instruktorga</th></tr>'
+      + (d.instructors || []).map(x => '<tr><td>' + esc2(x.instructor) + '</td><td>' + num(x.receipts) + '</td><td>' + num(x.share) + '</td></tr>').join('')
+      + '</table></body></html>';
+    const blob = new Blob(['\ufeff' + html], { type: 'application/vnd.ms-excel' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'pullik-instruktorlar-' + (d.from || '') + (d.to && d.to !== d.from ? '_' + d.to : '') + '.xls';
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   },
   exportDaily() {
     /* Ekranda nima ko'rinsa — Excelga ham o'sha tushadi */
@@ -14224,6 +14445,7 @@ const Admin = {
         + Access.groupBadge(g.id)
         + '<span class="badge badge-green">' + gCount + " o'quvchi</span>"
         + this.groupLimitBadge(g, sid)
+        + (gst.filter(isPaidSt).length ? '<span class="badge badge-paid">' + gst.filter(isPaidSt).length + ' pullik</span>' : '')
         + '<span class="grp-act">'
         + '<button class="btn btn-light btn-sm" type="button" data-act="groupModal" data-id="' + esc(g.id) + '" data-school="' + esc(sid) + '" data-stop="1" title="Tahrirlash"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>'
         + '<button class="btn btn-danger btn-sm" type="button" data-act="groupDelete" data-id="' + esc(g.id) + '" data-school="' + esc(sid) + '" data-stop="1" title="O\'chirish"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>'
@@ -14232,6 +14454,7 @@ const Admin = {
             ? '<div class="grp-body"><div class="grp-tools">'
               + '<button class="btn btn-green btn-sm" type="button" data-act="studentsBulk" data-id="' + esc(g.id) + '" data-school="' + esc(sid) + '"><i class="fa-solid fa-user-plus" aria-hidden="true"></i> Ommaviy o\'quvchi qo\'shish</button>'
               + '<button class="btn btn-light btn-sm" type="button" data-act="studentsBulkEdit" data-id="' + esc(g.id) + '" data-school="' + esc(sid) + '" style="margin-left:8px"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Ommaviy tahrirlash</button>'
+              + '<button class="btn btn-light btn-sm" type="button" data-act="paidStudents" data-id="' + esc(g.id) + '" data-school="' + esc(sid) + '" style="margin-left:8px"><i class="fa-solid fa-money-bill-wave" style="color:#ea580c" aria-hidden="true"></i> Pullik o\'quvchilar</button>'
               + '</div>' + (gst.length
                 ? gst.slice().sort((a, b) => stName(a).localeCompare(stName(b), 'uz')).map(st => {
                     /* Guruhga muddat qo'yilgan bo'lsa — har bir o'quvchiga shaxsiy muhlat */
@@ -14239,6 +14462,7 @@ const Admin = {
                     const ex = Access.extMap[String(st.id)];
                     const extOn = ex && gm && gm.access_until && ex.until > gm.access_until;
                     return '<div class="grp-st"><span>' + esc(stName(st))
+                      + (isPaidSt(st) ? ' <span class="badge badge-paid" title="Har kelishida to\'laydi">PULLIK</span>' : '')
                       + (extOn ? ' <span class="badge badge-amber" title="' + esc(ex.reason || '') + '">muhlat ' + esc(Access.fmt(ex.until)) + ' gacha</span>' : '')
                       + '</span><span style="display:flex;gap:6px;align-items:center">'
                       + (gm && gm.access_until ? '<button class="btn btn-light btn-sm" type="button" data-act="accessExtend" data-id="' + esc(st.id) + '" data-scope="admin" title="Shaxsiy muhlat"><i class="fa-solid fa-calendar-plus" aria-hidden="true"></i> Muhlat</button>' : '')
@@ -14467,6 +14691,87 @@ const Admin = {
     const own = this.groupLimitOf(g);
     if (own !== null) return '<span class="badge badge-purple" title="Shu guruh uchun alohida limit">' + own + ' ta kirish</span>';
     return '<span class="badge badge-grey" title="Avtoshkoladagi limit">' + this.schoolLimit(schoolId) + ' ta · avtoshkola</span>';
+  },
+  /* ================= PULLIK O'QUVCHILAR =================
+     Avtoshkola o'quvchisi, lekin har kelishida to'laydi (masalan 100 000),
+     1 soat, kuniga 1 marta. Chekni urgan instruktorga ulush (30 000) —
+     faqat «Instruktorlarga — pullik» hisobotida. */
+  async paidModal(gid, sid) {
+    const g = (STATE.groups || []).find(x => String(x.id) === String(gid)) || {};
+    const list = STATE.students.filter(s => String(s.group_id || s.groupId) === String(gid))
+      .sort((a, b) => stName(a).localeCompare(stName(b), 'uz'));
+    let cfg = { paid_price: 100000, paid_share: 30000 };
+    try { cfg = Object.assign(cfg, await api('/receipts/config')); } catch (e) { /* standart narx */ }
+    this.paidCfg = cfg;
+    openModal('<div class="modal-head"><div><h2><i class="fa-solid fa-money-bill-wave" style="color:#ea580c" aria-hidden="true"></i> Pullik o\'quvchilar</h2>'
+      + '<p class="text-muted">' + esc(Data.schoolName(sid) || '') + ' · ' + esc(g.name || '') + '-guruh</p></div>'
+      + '<button class="modal-close" type="button" data-act="closeModal" aria-label="Yopish"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>'
+      + '<div class="field-help" style="margin:0 0 12px;padding:10px 12px;border-radius:12px;background:#fff7ed;color:#9a3412">'
+      + 'Belgilangan o\'quvchi <b>har kelishida to\'lab</b> kiradi — <b>1 soat, kuniga 1 marta</b>. Chek QR kodli, instruktor o\'z panelida uradi. '
+      + 'Chekni urgan instruktorga ulush <b>faqat hisobotda</b> ko\'rinadi. Bepul limit bu o\'quvchilarga ishlamaydi.</div>'
+      + '<div class="form-grid">'
+      + '<div class="fg"><label class="field-label" for="pdPrice">Bir kelish narxi (so\'m)</label>'
+      + '<input id="pdPrice" type="number" min="1000" step="1000" inputmode="numeric" value="' + num(cfg.paid_price) + '"></div>'
+      + '<div class="fg"><label class="field-label" for="pdShare">Instruktorga (so\'m)</label>'
+      + '<input id="pdShare" type="number" min="0" step="1000" inputmode="numeric" value="' + num(cfg.paid_share) + '"></div>'
+      + '</div>'
+      + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px">'
+      + '<b id="pdCount"></b>'
+      + '<span style="display:flex;gap:6px"><button class="btn btn-light btn-sm" type="button" data-act="paidAll" data-on="1">Hammasi</button>'
+      + '<button class="btn btn-light btn-sm" type="button" data-act="paidAll" data-on="">Hech biri</button></span></div>'
+      + (list.length
+          ? '<div class="pd-list" id="pdList">' + list.map(st =>
+              '<label class="pd-row' + (isPaidSt(st) ? ' on' : '') + '"><input type="checkbox" value="' + esc(st.id) + '"' + (isPaidSt(st) ? ' checked' : '') + '>'
+              + '<span class="pd-n">' + esc(stName(st)) + '</span><span class="badge badge-blue">' + attCount(st) + ' dars</span></label>').join('') + '</div>'
+          : '<div class="grp-st text-muted">Bu guruhda o\'quvchi yo\'q.</div>')
+      + '<div id="pdErr" class="text-error" role="alert"></div>'
+      + '<div class="actions-row" style="margin-top:14px"><button class="btn btn-green" type="button" id="pdBtn" data-act="paidSave" data-id="' + esc(gid) + '" data-school="' + esc(sid) + '">'
+      + '<span class="spinner"></span><i class="fa-solid fa-check btn-icon" aria-hidden="true"></i><span class="btn-text">Saqlash</span></button>'
+      + '<button class="btn btn-ghost" type="button" data-act="closeModal">Bekor qilish</button></div>');
+    const host = $('pdList');
+    const paint = () => {
+      const boxes = host ? Array.from(host.querySelectorAll('input[type=checkbox]')) : [];
+      boxes.forEach(b => b.closest('.pd-row').classList.toggle('on', b.checked));
+      const n = boxes.filter(b => b.checked).length;
+      const el = $('pdCount'); if (el) el.textContent = n + ' ta pullik o\'quvchi (' + boxes.length + ' tadan)';
+    };
+    this.paidPaint = paint;
+    if (host) host.onchange = paint;
+    paint();
+  },
+  paidAll(on) {
+    const host = $('pdList'); if (!host) return;
+    host.querySelectorAll('input[type=checkbox]').forEach(b => { b.checked = !!on; });
+    if (this.paidPaint) this.paidPaint();
+  },
+  async paidSave(gid, sid) {
+    setError('pdErr', '');
+    const price = Math.round(num($('pdPrice').value)), share = Math.round(num($('pdShare').value));
+    if (!(price >= 1000)) { setError('pdErr', 'Narxni kiriting.'); return; }
+    if (!(share >= 0 && share <= price)) { setError('pdErr', 'Instruktor ulushi narxdan oshmasin.'); return; }
+    const boxes = Array.from(document.querySelectorAll('#pdList input[type=checkbox]'));
+    const byId = id => STATE.students.find(x => String(x.id) === String(id));
+    const on = boxes.filter(b => b.checked && !isPaidSt(byId(b.value))).map(b => b.value);
+    const off = boxes.filter(b => !b.checked && isPaidSt(byId(b.value))).map(b => b.value);
+    const btn = $('pdBtn'); setBusy(btn, true);
+    try {
+      const cfg = this.paidCfg || {};
+      if (price !== num(cfg.paid_price) || share !== num(cfg.paid_share)) {
+        await api('/receipts/config', { method: 'PUT', body: jsonBody({ paid_price: price, paid_share: share }) });
+      }
+      if (on.length) await api('/receipts/paid-students', { method: 'POST', body: jsonBody({ ids: on, paid: true }) });
+      if (off.length) await api('/receipts/paid-students', { method: 'POST', body: jsonBody({ ids: off, paid: false }) });
+      /* Ro'yxatni darhol yangilaymiz (keyingi sinxronlash ham shuni olib keladi) */
+      STATE.students = STATE.students.map(x => on.includes(String(x.id)) ? Object.assign({}, x, { paid_lesson: true })
+        : off.includes(String(x.id)) ? Object.assign({}, x, { paid_lesson: false }) : x);
+      closeModal();
+      toast(on.length || off.length
+        ? 'Saqlandi: ' + (on.length ? on.length + ' ta pullik qilindi' : '') + (on.length && off.length ? ', ' : '') + (off.length ? off.length + ' tasidan olindi' : '')
+        : 'Saqlandi.');
+      this.renderSchoolDetail();
+    } catch (e) {
+      setError('pdErr', e.message || 'Saqlanmadi');
+    } finally { setBusy(btn, false); }
   },
   async groupSave(id, schoolId) {
     setError('grpErr', '');
@@ -15970,6 +16275,14 @@ const ACTIONS = {
   /* --- navigatsiya --- */
   toggleSidebar: () => toggleSidebar(),
   goto: d => go(d.p),
+  paidToKassa: d => {
+    const st = Data.studentById(d.id);
+    go('kassa');
+    setTimeout(() => {
+      if (st && String(st.school_id || st.schoolId) === String(Kassa.schoolId)) Kassa.pick(d.id);
+      else toast('QR chek bo\'limida o\'quvchini qidiring.', 'warn');
+    }, 400);
+  },
 
   /* --- guruh bo'yicha o'quvchi tanlash --- */
   openGroupPick: () => GroupPick.open(),
@@ -16058,6 +16371,7 @@ const ACTIONS = {
 
   /* --- QR chek (avtoshkola) --- */
   kzMin: d => Kassa.setMinutes(d.m),
+  kzPay: d => Kassa.setPay(d.m),
   kzPick: d => (d.id ? Kassa.pick(d.id) : Kassa.reset()),
   kzGroup: d => Kassa.setGroup(d.id),
   kzGroupClear: () => Kassa.setGroup(''),
@@ -16234,6 +16548,10 @@ const ACTIONS = {
   studentsMore: () => { Admin.studentLimit += 50; Admin.renderStudents(); },
   studentsBulk: d => Admin.studentsBulkModal(d.school || '', d.id || ''),
   studentsBulkEdit: d => Admin.studentsBulkEdit(d.school || '', d.id || ''),
+  paidStudents: d => Admin.paidModal(d.id || '', d.school || ''),
+  paidInsXls: () => Reports.paidInsXls(),
+  paidAll: d => Admin.paidAll(d.on),
+  paidSave: d => Admin.paidSave(d.id || '', d.school || ''),
   studentsBulkEditSave: () => Admin.studentsBulkEditSave(),
   studentsBulkPreview: () => Admin.studentsBulkPreview(),
   studentsBulkRun: d => Admin.studentsBulkRun(d.school, d.group),
