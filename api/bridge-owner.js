@@ -319,6 +319,18 @@ export async function buildOwnerBridge(range, db = pool, cut = null) {
            COALESCE(SUM(m.total) FILTER (WHERE m.post = 1), 0)::float8 AS post1,
            COALESCE(SUM(m.total) FILTER (WHERE m.post = 2), 0)::float8 AS post2
       FROM ${MONEY_EVENTS} m WHERE ${mWhere}`;
+  /* PULLIK avtoshkola o'quvchilari — shu pul qoidasi, platniydan ALOHIDA */
+  const schoolMoneySql = `
+    SELECT COALESCE(SUM(m.total), 0)::float8 AS total, COALESCE(SUM(m.cash), 0)::float8 AS cash,
+           COALESCE(SUM(m.terminal), 0)::float8 AS terminal, COALESCE(SUM(m.click), 0)::float8 AS click,
+           COUNT(*) FILTER (WHERE m.total > 0)::int AS n
+      FROM ${MONEY_EVENTS} m WHERE m.at >= $1 AND m.at < $2 AND m.is_school${own('m.user_id', 3)}`;
+  const [schoolMoneyCur, schoolMoneyPrev] = await Promise.all([
+    safe('school_money', schoolMoneySql, cur),
+    safe('school_money_previous', schoolMoneySql, prev),
+  ]);
+  const schoolMoney = (r) => ({ total: n(r?.total), cash: n(r?.cash), terminal: n(r?.terminal), click: n(r?.click), count: n(r?.n) });
+
   const [moneyCur, moneyPrev, moneySeries, moneyHours, operatorRows] = await Promise.all([
     safe('money', moneyTotSql, cur),
     safe('money_previous', moneyTotSql, prev),
@@ -463,6 +475,8 @@ export async function buildOwnerBridge(range, db = pool, cut = null) {
 
     school: {
       totals: schoolTotals(T), previous: schoolTotals(P),
+      /* kassaga tushgan pul (pullik o'quvchilar) — to'lov turi bilan */
+      money: schoolMoney(schoolMoneyCur[0]), money_previous: schoolMoney(schoolMoneyPrev[0]),
       over_limit: { lessons: n(T.s_over), students: overStudents, due: overDue },
       schools,
       instructors: schoolInstr.map((r) => ({ name: r.name, sessions: n(r.sessions), lessons: n(r.lessons), minutes: mins(r.seconds) })),
